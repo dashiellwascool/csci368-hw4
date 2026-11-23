@@ -1,21 +1,141 @@
 import argparse
+from decimal import Decimal
 import ssl
 import socket
+import sys
+import json
+
+import protocol
 
 def main():
     # Parse arguments
-    parser = argparse.ArgumentParser()
-    parser.add_argument("-a", help="account name (required)")
-    parser.add_argument("-p", help="port number", type=int)
-    args = parser.parse_args()
+    parser = argparse.ArgumentParser(
+        prog="ATM",
+    )
+    parser.add_argument("-a", metavar="ACCOUNT NAME", required=True)
+    parser.add_argument("-s", metavar="AUTH FILE", type=str, default="bank.auth")
+    parser.add_argument("-i", metavar="IP ADDRESS", type=str, default="127.0.0.1")
+    parser.add_argument("-p", metavar="PORT NUMBER", type=int, default=3000)
+    parser.add_argument("-c", metavar="CARD FILE", type=str)
+
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("-n", metavar="BALANCE", help="Create Account", type=str)
+    group.add_argument("-d", metavar="AMOUNT", help="Deposit", type=str)
+    group.add_argument("-w", metavar="WITHDRAW", help="Withdraw", type=str)
+    group.add_argument("-g", help="Gets the current balance", action='store_true')
+
+    try:
+        args = parser.parse_args()
+    except SystemExit:
+        exit(255)
+
+    if args.c is None:
+        args.c = f"{args.a}.card"
 
     context = ssl.create_default_context(cafile="bank.auth")
     context.check_hostname = False
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0) as sock:
-        with context.wrap_socket(sock) as ssock:
-            ssock.connect(("127.0.0.1", 8081))
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0) as sock:
+            with context.wrap_socket(sock) as ssock:
+                ssock.settimeout(10)
+                ssock.connect((args.i, args.p))
 
+                if args.n is not None:
+                    create_account(ssock, args.a, args.c, args.n)
+                elif args.d is not None:
+                    deposit(ssock, args.a, args.c, args.d)
+                elif args.w is not None:
+                    withdraw(ssock, args.a, args.c, args.w)
+                elif args.g:
+                    get_balance(ssock, args.a, args.c)
+    except OSError as e:
+        print(e, file=sys.stderr)
+        exit(255)
+    except protocol.ProtocolError as e:
+        print(e.message, file=sys.stderr)
+
+def read_card_file(file: str) -> bytes:
+    with open(file, "rb") as f:
+        card = f.read()
+        return card
+
+def create_account(sock: socket.socket, account: str, card_file: str, balance: str) -> None:
+    protocol.send({
+        "type": "new account",
+        "name": account,
+        "balance": balance
+    }, sock)
+
+    msg = protocol.recv(sock)
+
+    protocol.assert_packet_type(msg, "new account success")
+    balance = protocol.assert_packet_key(msg, "balance", float)
+    try:
+        card = bytes(protocol.assert_packet_key(msg, "card", list))
+    except Exception:
+        raise protocol.ProtocolError(protocol.ProtocolErrorCodes.MALFORMED_PACKET)
+
+    with open(card_file, "wb") as file:
+        file.write(card)
+
+    print(json.dumps({
+        "account": account,
+        "initial_balance": balance
+    }))
+
+def deposit(sock: socket.socket, account: str, card_file: str, amount: str) -> None:
+    money = protocol.read_money(amount)
+    protocol.send({
+        "type": "deposit",
+        "name": account,
+        "card": list(read_card_file(card_file)),
+        "amount": amount
+    }, sock)
+
+    msg = protocol.recv(sock)
+    protocol.assert_packet_type(msg, "deposit success")
+
+    print(json.dumps({
+        "account": account,
+        "deposit": float(money)
+    }))
+
+def withdraw(sock: socket.socket, account: str, card_file: str, amount: str) -> None:
+    money = protocol.read_money(amount)
+    protocol.send({
+        "type": "withdraw",
+        "name": account,
+        "card": list(read_card_file(card_file)),
+        "amount": amount
+    }, sock)
+
+    msg = protocol.recv(sock)
+    protocol.assert_packet_type(msg, "withdraw success")
+
+    print(json.dumps({
+        "account": account,
+        "withdraw": float(money)
+    }))
+
+def get_balance(sock: socket.socket, account: str, card_file: str) -> None:
+    protocol.send({
+        "type": "get balance",
+        "name": account,
+        "card": list(read_card_file(card_file)),
+    }, sock)
+
+    msg = protocol.recv(sock)
+    protocol.assert_packet_type(msg, "get balance success")
+    try:
+        money = Decimal(protocol.assert_packet_key(msg, "balance", str))
+    except Exception:
+        raise protocol.ProtocolError(protocol.ProtocolErrorCodes.BAD_CURRENCY)
+
+    print(json.dumps({
+        "account": account,
+        "balance": float(money)
+    }))
 
 if __name__ == "__main__":
     main()

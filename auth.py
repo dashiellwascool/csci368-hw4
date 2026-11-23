@@ -9,7 +9,6 @@ from cryptography.x509.oid import NameOID
 def make_auth_files(auth_file: str, certs_file: str) -> bytes:
     ca_key, ca_cert = make_ca_cert()
     server_key, server_cert = make_server_cert(ca_key, ca_cert)
-    print(ca_cert)
 
     # write the ca cert to the auth file
     with open(auth_file, "wb") as f:
@@ -20,6 +19,8 @@ def make_auth_files(auth_file: str, certs_file: str) -> bytes:
     with open(certs_file, "wb") as f:
         f.write(server_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.BestAvailableEncryption(password)))
         f.write(server_cert.public_bytes(serialization.Encoding.PEM))
+
+    print("created")
 
     return password
 
