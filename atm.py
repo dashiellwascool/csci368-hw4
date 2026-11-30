@@ -8,7 +8,6 @@ import json
 import protocol
 
 def main():
-    # Parse arguments
     parser = argparse.ArgumentParser(
         prog="ATM",
     )
@@ -49,11 +48,18 @@ def main():
                     withdraw(ssock, args.a, args.c, args.w)
                 elif args.g:
                     get_balance(ssock, args.a, args.c)
-    except OSError as e:
+    except ConnectionError as e:
         print(e, file=sys.stderr)
-        exit(255)
+        exit(63)
     except protocol.ProtocolError as e:
-        print(e.message, file=sys.stderr)
+        print("[PROTOCOL ERROR]", e.message, file=sys.stderr)
+        exit(63)
+    except protocol.BankError as e:
+        print("[BANK ERROR]", e.message, file=sys.stderr)
+        exit(255)
+    except FileNotFoundError:
+        print("File not found", file=sys.stderr)
+        exit(255)
 
 def read_card_file(file: str) -> bytes:
     with open(file, "rb") as f:
@@ -70,7 +76,6 @@ def create_account(sock: socket.socket, account: str, card_file: str, balance: s
     msg = protocol.recv(sock)
 
     protocol.assert_packet_type(msg, "new account success")
-    balance = protocol.assert_packet_key(msg, "balance", float)
     try:
         card = bytes(protocol.assert_packet_key(msg, "card", list))
     except Exception:
@@ -81,8 +86,8 @@ def create_account(sock: socket.socket, account: str, card_file: str, balance: s
 
     print(json.dumps({
         "account": account,
-        "initial_balance": balance
-    }))
+        "initial_balance": float(Decimal(balance))
+    }), flush=True)
 
 def deposit(sock: socket.socket, account: str, card_file: str, amount: str) -> None:
     money = protocol.read_money(amount)
@@ -99,7 +104,7 @@ def deposit(sock: socket.socket, account: str, card_file: str, amount: str) -> N
     print(json.dumps({
         "account": account,
         "deposit": float(money)
-    }))
+    }), flush=True)
 
 def withdraw(sock: socket.socket, account: str, card_file: str, amount: str) -> None:
     money = protocol.read_money(amount)
@@ -116,7 +121,7 @@ def withdraw(sock: socket.socket, account: str, card_file: str, amount: str) -> 
     print(json.dumps({
         "account": account,
         "withdraw": float(money)
-    }))
+    }), flush=True)
 
 def get_balance(sock: socket.socket, account: str, card_file: str) -> None:
     protocol.send({
@@ -130,12 +135,12 @@ def get_balance(sock: socket.socket, account: str, card_file: str) -> None:
     try:
         money = Decimal(protocol.assert_packet_key(msg, "balance", str))
     except Exception:
-        raise protocol.ProtocolError(protocol.ProtocolErrorCodes.BAD_CURRENCY)
+        raise protocol.BankError(protocol.BankErrorCodes.BAD_CURRENCY)
 
     print(json.dumps({
         "account": account,
         "balance": float(money)
-    }))
+    }), flush=True)
 
 if __name__ == "__main__":
     main()

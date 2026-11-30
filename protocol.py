@@ -10,11 +10,8 @@ class ProtocolErrorCodes(Enum):
     TOO_LONG = 1
     DECODE_ERROR = 2
     UNKNOWN_PACKET = 3
-    BAD_CURRENCY = 5
-    UNKOWN_ERROR = 7
-    UNEXPECTED_PACKET = 8
-    MALFORMED_PACKET = 9
-    BAD_AUTHENTICATION = 10
+    UNEXPECTED_PACKET = 4
+    MALFORMED_PACKET = 5
 
 class ProtocolError(Exception):
     def __init__(self, code: ProtocolErrorCodes):
@@ -26,16 +23,12 @@ class ProtocolError(Exception):
             self.message = "Failed to decode packet"
         elif self.code == ProtocolErrorCodes.UNKNOWN_PACKET:
             self.message = "Recieved unkown packet type"
-        elif self.code == ProtocolErrorCodes.BAD_CURRENCY:
-            self.message = "invalid currency amount"
         elif self.code == ProtocolErrorCodes.UNKNOWN_PACKET:
             self.message = "Unknown packet"
         elif self.code == ProtocolErrorCodes.UNEXPECTED_PACKET:
             self.message = "Unexpected packet"
         elif self.code == ProtocolErrorCodes.MALFORMED_PACKET:
             self.message = "Recieved malformed packet"
-        elif self.code == ProtocolErrorCodes.BAD_AUTHENTICATION:
-            self.message = "Incorrect username or card file"
 
     def to_packet(self) -> object:
         return {
@@ -48,7 +41,9 @@ class BankErrorCodes(Enum):
     NAME_TAKEN = 1
     DEPOSIT_FAILED = 2
     INSUFFICIENT_BALANCE = 3
+    BAD_CURRENCY = 4
     BAD_ACCOUNT_NAME = 5
+    BAD_AUTHENTICATION = 6
 
 class BankError(Exception):
     def __init__(self, code: BankErrorCodes):
@@ -62,6 +57,10 @@ class BankError(Exception):
             self.message = "Insuficient balance"
         elif self.code == BankErrorCodes.BAD_ACCOUNT_NAME:
             self.message = "Invalid account name"
+        elif self.code == BankErrorCodes.BAD_CURRENCY:
+            self.message = "invalid currency amount"
+        elif self.code == BankErrorCodes.BAD_AUTHENTICATION:
+            self.message = "Incorrect username or card file"
     def to_packet(self) -> object:
         return {
             "type": "bank error",
@@ -73,19 +72,19 @@ def read_money(s: str) -> Decimal:
     try:
         money = Decimal(s)
     except InvalidOperation:
-        raise ProtocolError(ProtocolErrorCodes.BAD_CURRENCY)
+        raise BankError(BankErrorCodes.BAD_CURRENCY)
     rounded_money = round(money, 2)
 
     if money != rounded_money:
-        raise ProtocolError(ProtocolErrorCodes.BAD_CURRENCY)
+        raise BankError(BankErrorCodes.BAD_CURRENCY)
 
     assert_valid_money(rounded_money)
 
     return rounded_money
 
-def assert_valid_money(money: Decimal, error=ProtocolErrorCodes.BAD_CURRENCY):
+def assert_valid_money(money: Decimal, error=BankErrorCodes.BAD_CURRENCY):
     if (not money.is_normal() and money != 0) or money < 0:
-        raise ProtocolError(error)
+        raise BankError(error)
 
 def send(obj, sock):
     msg = json.dumps(obj).encode()
@@ -113,8 +112,12 @@ def recv(sock: socket.socket) -> dict:
         raise ProtocolError(ProtocolErrorCodes.UNKNOWN_PACKET)
     if msg["type"] == "error":
         if "code" not in msg or not isinstance(msg["code"], int):
-            raise ProtocolError(ProtocolErrorCodes.UNKOWN_ERROR)
+            raise ProtocolError(ProtocolErrorCodes.MALFORMED_PACKET)
         raise ProtocolError(ProtocolErrorCodes(msg["code"]))
+    if msg["type"] == "bank error":
+        if "code" not in msg or not isinstance(msg["code"], int):
+            raise ProtocolError(ProtocolErrorCodes.MALFORMED_PACKET)
+        raise BankError(BankErrorCodes(msg["code"]))
 
     return msg
 

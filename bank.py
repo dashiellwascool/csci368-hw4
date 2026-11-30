@@ -1,7 +1,7 @@
 import argparse
 from decimal import Decimal
-import decimal
 import json
+import sys
 from typing import Dict
 
 import auth
@@ -30,12 +30,12 @@ def verify_account(msg: dict) -> Account:
         raise protocol.ProtocolError(protocol.ProtocolErrorCodes.MALFORMED_PACKET)
 
     if name not in accounts:
-        raise protocol.ProtocolError(protocol.ProtocolErrorCodes.BAD_AUTHENTICATION)
+        raise protocol.BankError(protocol.BankErrorCodes.BAD_AUTHENTICATION)
 
     acc = accounts[name]
 
     if acc.card != card:
-        raise protocol.ProtocolError(protocol.ProtocolErrorCodes.BAD_AUTHENTICATION)
+        raise protocol.BankError(protocol.BankErrorCodes.BAD_AUTHENTICATION)
 
     return acc
 
@@ -57,7 +57,10 @@ def main():
     auth_file = args.s
 
     password = auth.make_auth_files(auth_file, "certs.pem")
-    host(port, password)
+    try:
+        host(port, password)
+    except KeyboardInterrupt:
+        pass
 
 def host(port: int, password: bytes):
     context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
@@ -65,28 +68,40 @@ def host(port: int, password: bytes):
     context.check_hostname = False
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0) as sock:
-        sock.bind(('0.0.0.0', port))
-        sock.listen(5)
-        with context.wrap_socket(sock, server_side=True) as ssock:
-            while True:
-                conn, _ = ssock.accept()
-                conn.settimeout(10)
-                try:
-                    handle_client(conn)
-                except protocol.ProtocolError as e:
-                    print("protocol_error")
-                    # attempt to tell the client about the problem, but if it fails its whatever
+        try:
+            sock.bind(('0.0.0.0', port))
+            sock.listen(5)
+            with context.wrap_socket(sock, server_side=True) as ssock:
+                while True:
+                    conn, _ = ssock.accept()
+                    conn.settimeout(10)
                     try:
-                        protocol.send(e.to_packet(), conn)
-                    except Exception as ex:
-                        print(ex)
-                        pass
-                    conn.close()
-                except ConnectionError:
-                    print("protocol error")
+                        handle_client(conn)
+                    except protocol.BankError as e:
+                        try:
+                            protocol.send(e.to_packet(), conn)
+                        except Exception:
+                            pass
+                        conn.close()
+                    except protocol.ProtocolError as e:
+                        print("protocol_error", flush=True)
+                        # attempt to tell the client about the problem, but if it fails its whatever
+                        try:
+                            protocol.send(e.to_packet(), conn)
+                        except Exception:
+                            pass
+                        conn.close()
+                    except ConnectionError:
+                        print("protocol error", flush=True)
+        except ConnectionError as e:
+            print(e, file=sys.stderr)
+            exit(255)
 
 def handle_client(conn: socket.socket):
-    msg = protocol.recv(conn)
+    try:
+        msg = protocol.recv(conn)
+    except protocol.BankError:
+        raise protocol.ProtocolError(protocol.ProtocolErrorCodes.UNEXPECTED_PACKET)
     if msg["type"] == "new account":
         new_account(conn, msg)
     elif msg["type"] == "deposit":
@@ -99,23 +114,16 @@ def handle_client(conn: socket.socket):
         raise protocol.ProtocolError(protocol.ProtocolErrorCodes.UNKNOWN_PACKET)
 
 def new_account(conn: socket.socket, msg: dict) -> None:
-    name = msg.get("name", None)
-    balance = msg.get("balance", None)
+    name = protocol.assert_packet_key(msg, "name", str)
+    balance = protocol.assert_packet_key(msg, "balance", str)
 
-    if name is None or not isinstance(name, str) or not protocol.is_valid_str(name):
-        raise protocol.ProtocolError(protocol.ProtocolErrorCodes.BAD_ACCOUNT_NAME)
+    if not protocol.is_valid_str(name) or len(name) == 0 or len(name) > 127 or name == "." or name == "..":
+        raise protocol.BankError(protocol.BankErrorCodes.BAD_ACCOUNT_NAME)
 
-    assert balance is not None and isinstance(name, str)
-
-    if len(name) == 0 or len(name) > 127 or name == "." or name == "..":
-        raise protocol.ProtocolError(protocol.ProtocolErrorCodes.BAD_ACCOUNT_NAME)
-
-    if balance is None or not isinstance(balance, str):
-        raise protocol.ProtocolError(protocol.ProtocolErrorCodes.BAD_CURRENCY)
     money = protocol.read_money(balance)
 
     if money < 10:
-        raise protocol.ProtocolError(protocol.ProtocolErrorCodes.BAD_CURRENCY)
+        raise protocol.BankError(protocol.BankErrorCodes.BAD_CURRENCY)
 
     if name in accounts:
         raise protocol.BankError(protocol.BankErrorCodes.NAME_TAKEN)
@@ -126,13 +134,11 @@ def new_account(conn: socket.socket, msg: dict) -> None:
     print(json.dumps({
         "account": name,
         "initial_balance": float(money)
-    }))
+    }), flush=True)
 
     protocol.send({
         "type": "new account success",
-        "name": name,
         "card": list(acc.card),
-        "balance": float(acc.balance)
     }, conn)
 
 def deposit(conn: socket.socket, msg: dict) -> None:
@@ -140,40 +146,38 @@ def deposit(conn: socket.socket, msg: dict) -> None:
     amount = protocol.read_money(protocol.assert_packet_key(msg, "amount", str))
 
     new_balance = acc.balance + amount
-    protocol.assert_valid_money(new_balance)
-
-    acc.balance = new_balance
+    protocol.assert_valid_money(new_balance, error=protocol.BankErrorCodes.DEPOSIT_FAILED)
 
     protocol.send({
         "type": "deposit success",
-        "name": acc.name,
-        "balance": float(new_balance)
     }, conn)
 
     print(json.dumps({
         "account": acc.name,
         "deposit": float(amount)
-    }))
+    }), flush=True)
+
+    acc.balance = new_balance
 
 def withdraw(conn: socket.socket, msg: dict) -> None:
     amount = protocol.read_money(protocol.assert_packet_key(msg, "amount", str))
     acc = verify_account(msg)
 
     new_balance = acc.balance - amount
+    if new_balance < 0:
+        raise protocol.BankError(protocol.BankErrorCodes.INSUFFICIENT_BALANCE)
     protocol.assert_valid_money(new_balance)
-
-    acc.balance = new_balance
 
     protocol.send({
         "type": "withdraw success",
-        "name": acc.name,
-        "balance": float(new_balance)
     }, conn)
 
     print(json.dumps({
         "account": acc.name,
         "withdraw": float(amount)
-    }))
+    }), flush=True)
+
+    acc.balance = new_balance
 
 def get_balance(conn: socket.socket, msg: dict) -> None:
     acc = verify_account(msg)
@@ -187,7 +191,7 @@ def get_balance(conn: socket.socket, msg: dict) -> None:
     print(json.dumps({
         "account": acc.name,
         "balance": float(acc.balance)
-    }))
+    }), flush=True)
 
 if __name__ == "__main__":
     main()
