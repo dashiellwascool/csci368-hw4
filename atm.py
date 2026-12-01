@@ -3,6 +3,7 @@ from decimal import Decimal
 import ssl
 import socket
 import sys
+import ipaddress
 import json
 
 import protocol
@@ -31,6 +32,16 @@ def main():
     if args.c is None:
         args.c = f"{args.a}.card"
 
+    try:
+        addr = ipaddress.IPv4Address(args.i)
+    except Exception:
+        print("Bad IP Address", file=sys.stderr)
+        exit(63)
+
+    if args.p < 1024 or args.p > 65535:
+        print("Bad Port", file=sys.stderr)
+        exit(63)
+
     context = ssl.create_default_context(cafile="bank.auth")
     context.check_hostname = False
 
@@ -38,7 +49,7 @@ def main():
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0) as sock:
             with context.wrap_socket(sock) as ssock:
                 ssock.settimeout(10)
-                ssock.connect((args.i, args.p))
+                ssock.connect((addr, args.p))
 
                 if args.n is not None:
                     create_account(ssock, args.a, args.c, args.n)

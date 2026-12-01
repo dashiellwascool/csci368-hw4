@@ -68,7 +68,8 @@ class BankError(Exception):
             "message": self.message
         }
 
-def read_money(s: str) -> Decimal:
+def read_money(s: str, check_max=True) -> Decimal:
+    assert_valid_money_str(s)
     try:
         money = Decimal(s)
     except InvalidOperation:
@@ -76,6 +77,9 @@ def read_money(s: str) -> Decimal:
     rounded_money = round(money, 2)
 
     if money != rounded_money:
+        raise BankError(BankErrorCodes.BAD_CURRENCY)
+
+    if check_max and money > Decimal("4294967295.99"):
         raise BankError(BankErrorCodes.BAD_CURRENCY)
 
     assert_valid_money(rounded_money)
@@ -133,3 +137,7 @@ def assert_packet_type(packet, _type: str):
 
 def is_valid_str(s: str) -> bool:
     return re.match(r"^[_\-\.0-9a-z]*$", s) is not None
+
+def assert_valid_money_str(s: str):
+    if re.match(r"^(0|[1-9][0-9]*)\.[0-9][0-9]$", s) is not None:
+        raise BankError(BankErrorCodes.BAD_CURRENCY)

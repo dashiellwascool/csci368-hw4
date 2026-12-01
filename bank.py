@@ -3,6 +3,7 @@ from decimal import Decimal
 import json
 import sys
 from typing import Dict
+import pathlib
 
 import auth
 import ssl
@@ -54,7 +55,15 @@ def main():
         exit(255)
 
     port = args.p
+    if port < 1024 or port > 65535:
+        print("bad port", file=sys.stderr)
+        exit(255)
+
+
     auth_file = args.s
+    if pathlib.Path(auth_file).is_file():
+        print("auth file already exists", file=sys.stderr)
+        exit(255)
 
     password = auth.make_auth_files(auth_file, "certs.pem")
     try:
