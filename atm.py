@@ -62,6 +62,9 @@ def main():
                     withdraw(ssock, args.a, args.c, args.w)
                 elif args.g:
                     get_balance(ssock, args.a, args.c)
+    except TimeoutError:
+        print("[PROTOCOL ERROR] Timeout", file=sys.stderr)
+        exit(63)
     except ConnectionError as e:
         print(e, file=sys.stderr)
         exit(63)

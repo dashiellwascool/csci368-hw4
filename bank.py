@@ -102,6 +102,8 @@ def host(port: int, password: bytes):
                         conn.close()
                     except ConnectionError:
                         print("protocol error", flush=True)
+                    except TimeoutError:
+                        print("protocol error", flush=True)
         except ConnectionError as e:
             print(e, file=sys.stderr)
             exit(255)
