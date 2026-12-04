@@ -33,7 +33,10 @@ def main():
         args.c = f"{args.a}.card"
 
     try:
-        addr = ipaddress.IPv4Address(args.i)
+        if args.i is not None:
+            addr = ipaddress.IPv4Address(args.i)
+        else:
+            addr = ipaddress.IPv4Address("127.0.0.1")
     except Exception:
         print("Bad IP Address", file=sys.stderr)
         exit(63)
@@ -49,7 +52,7 @@ def main():
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0) as sock:
             with context.wrap_socket(sock) as ssock:
                 ssock.settimeout(10)
-                ssock.connect((addr, args.p))
+                ssock.connect((str(addr), args.p))
 
                 if args.n is not None:
                     create_account(ssock, args.a, args.c, args.n)
